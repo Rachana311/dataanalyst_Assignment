@@ -1,0 +1,126 @@
+CREATE TABLE clinics (
+  cid VARCHAR(50) PRIMARY KEY,
+  clinic_name VARCHAR(200),
+  city VARCHAR(100),
+  state VARCHAR(100),
+  country VARCHAR(100)
+);
+
+CREATE TABLE customer (
+  uid VARCHAR(50) PRIMARY KEY,
+  name VARCHAR(200),
+  mobile VARCHAR(20)
+);
+
+CREATE TABLE clinic_sales (
+  oid VARCHAR(50) PRIMARY KEY,
+  uid VARCHAR(50),
+  cid VARCHAR(50),
+  amount DECIMAL(12,2),
+  datetime TIMESTAMP,
+  sales_channel VARCHAR(100),
+  FOREIGN KEY (uid) REFERENCES customer(uid),
+  FOREIGN KEY (cid) REFERENCES clinics(cid)
+);
+
+CREATE TABLE expenses (
+  eid VARCHAR(50) PRIMARY KEY,
+  cid VARCHAR(50),
+  description TEXT,
+  amount DECIMAL(12,2),
+  datetime TIMESTAMP,
+  FOREIGN KEY (cid) REFERENCES clinics(cid)
+);
+
+1. Find the revenue we got from each sales channel in a given year 
+
+SELECT sales_channel, SUM(amount) AS revenue
+FROM clinic_sales
+WHERE datetime >= '2021-01-01' AND datetime < '2022-01-01'
+GROUP BY sales_channel
+ORDER BY revenue DESC;
+
+2. Find top 10 the most valuable customers for a given year 
+
+SELECT cs.uid, c.name, SUM(cs.amount) AS total_spend
+FROM clinic_sales cs
+LEFT JOIN customer c ON cs.uid = c.uid
+WHERE cs.datetime >= '2021-01-01' AND cs.datetime < '2022-01-01'
+GROUP BY cs.uid, c.name
+ORDER BY total_spend DESC
+LIMIT 10;
+
+3. Find month wise revenue, expense, profit , status (profitable / not-profitable) for a given year 
+WITH revenue_month AS (
+  SELECT DATE_TRUNC('month', datetime)::date AS month_start, SUM(amount) AS revenue
+  FROM clinic_sales
+  WHERE datetime >= '2021-01-01' AND datetime < '2022-01-01'
+  GROUP BY DATE_TRUNC('month', datetime)
+),
+expense_month AS (
+  SELECT DATE_TRUNC('month', datetime)::date AS month_start, SUM(amount) AS expense
+  FROM expenses
+  WHERE datetime >= '2021-01-01' AND datetime < '2022-01-01'
+  GROUP BY DATE_TRUNC('month', datetime)
+)
+SELECT
+  COALESCE(r.month_start, e.month_start) AS month_start,
+  COALESCE(r.revenue, 0) AS revenue,
+  COALESCE(e.expense, 0) AS expense,
+  COALESCE(r.revenue, 0) - COALESCE(e.expense, 0) AS profit,
+  CASE WHEN COALESCE(r.revenue,0) - COALESCE(e.expense,0) > 0 THEN 'Profitable' ELSE 'Not-Profitable' END AS status
+FROM revenue_month r
+FULL OUTER JOIN expense_month e ON r.month_start = e.month_start
+ORDER BY month_start;
+
+4. For each city find the most profitable clinic for a given month 
+
+WITH clinic_rev AS (
+  SELECT cid, SUM(amount) AS revenue
+  FROM clinic_sales
+  WHERE datetime >= '2021-09-01' AND datetime < '2021-10-01' -- example month
+  GROUP BY cid
+),
+clinic_exp AS (
+  SELECT cid, SUM(amount) AS expense
+  FROM expenses
+  WHERE datetime >= '2021-09-01' AND datetime < '2021-10-01'
+  GROUP BY cid
+),
+clinic_profit AS (
+  SELECT cl.cid, cl.clinic_name, cl.city, COALESCE(cr.revenue,0) AS revenue, COALESCE(ce.expense,0) AS expense,
+         COALESCE(cr.revenue,0) - COALESCE(ce.expense,0) AS profit
+  FROM clinics cl
+  LEFT JOIN clinic_rev cr ON cl.cid = cr.cid
+  LEFT JOIN clinic_exp ce ON cl.cid = ce.cid
+)
+SELECT city, cid, clinic_name, revenue, expense, profit
+FROM (
+  SELECT cp.*,
+         ROW_NUMBER() OVER (PARTITION BY city ORDER BY profit DESC) AS rn
+  FROM clinic_profit cp
+) t
+WHERE rn = 1;
+
+
+5. For each state find the second least profitable clinic for a given month 
+WITH clinic_profit AS (
+  SELECT cl.cid, cl.clinic_name, cl.state,
+         COALESCE(cr.revenue,0) - COALESCE(ce.expense,0) AS profit
+  FROM clinics cl
+  LEFT JOIN (
+    SELECT cid, SUM(amount) AS revenue FROM clinic_sales
+    WHERE datetime >= '2021-09-01' AND datetime < '2021-10-01' GROUP BY cid
+  ) cr ON cl.cid = cr.cid
+  LEFT JOIN (
+    SELECT cid, SUM(amount) AS expense FROM expenses
+    WHERE datetime >= '2021-09-01' AND datetime < '2021-10-01' GROUP BY cid
+  ) ce ON cl.cid = ce.cid
+)
+SELECT state, cid, clinic_name, profit
+FROM (
+  SELECT cp.*,
+         ROW_NUMBER() OVER (PARTITION BY state ORDER BY profit ASC) AS rn
+  FROM clinic_profit cp
+) t
+WHERE rn = 2;
